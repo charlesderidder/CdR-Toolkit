@@ -141,10 +141,15 @@ Dubbelklik op `build_exe.bat`, of voer uit vanuit deze map:
 build_exe.bat
 ```
 
-Of rechtstreeks:
+Voor een release zonder lokale profiel- en projectpaden gebruikt het batchbestand
+`build_release.ps1`. Dit vervangt de paden tijdens compilatie en controleert de
+executable voordat deze naar `dist` gaat. Ook `publiceer.bat` controleert de
+executable. Een gewone Cargo-build voert deze stappen niet uit.
+
+Alleen de gecontroleerde executable in de buildmap maken kan ook rechtstreeks:
 
 ```bat
-cargo build --release
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_release.ps1
 ```
 
 De gebruiksklare bestanden komen in:
@@ -191,7 +196,7 @@ Gebruik na wijzigingen:
 cargo fmt
 cargo test
 cargo clippy --all-targets
-cargo build --release
+build_exe.bat
 ```
 
 ## Testen vanuit broncode
