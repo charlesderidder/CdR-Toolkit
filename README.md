@@ -3,6 +3,13 @@
 Dit project is de native Rust-versie van de CdR Toolkit. De broncode staat
 volledig in deze projectmap.
 
+## Nieuw in 2.5.3
+
+- Logregels sluiten direct op elkaar aan. Lange meldingen lopen automatisch door en blijven selecteerbaar.
+- De uitklapmenu's en zijbalk zijn compacter. Het logboek tekent alleen de zichtbare berichten.
+- Kies **Bestand → Configuratiemap openen** om in Verkenner naar de map met `config.json` te gaan. Ook bij een verplaatste map Documenten opent de app de gebruikte locatie.
+- Camera's verwerken voorbeeldbeelden op de achtergrond. De scriptbibliotheek wordt alleen bij openen of vernieuwen ingelezen. Taakplanner blokkeert het menu niet tijdens het maken of verwijderen van een planning.
+
 ## Nieuw in 2.5.2
 
 De webinterface heeft één werkbalk bovenaan. Op een aanraakscherm opent **Invoer** de muis- en toetsenbordknoppen. Op kleine schermen staan de verbindingsstatistieken onder **Instellingen**.

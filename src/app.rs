@@ -1,5 +1,7 @@
 #![allow(clippy::collapsible_if)]
 
+mod log_view;
+use log_view::LogView;
 use std::collections::HashMap;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,7 +169,7 @@ pub struct ToolkitApp {
     nav_search: String,
     logger: Logger,
     log_receiver: Receiver<LogEvent>,
-    logs: Vec<LogEvent>,
+    logs: LogView,
     running: Arc<AtomicBool>,
     task_statuses: Arc<Mutex<[TaskStatus; 4]>>,
     auto_mode: bool,
@@ -215,6 +217,7 @@ pub struct ToolkitApp {
     winget_search: String,
     winget_id: String,
     script_manifest: scripts::Manifest,
+    refresh_manifest: bool,
     script_category: String,
     script_selected: Option<usize>,
     script_preview: Arc<Mutex<String>>,
@@ -228,7 +231,20 @@ pub struct ToolkitApp {
     update_checking: Arc<AtomicBool>,
     schedule_daily: bool,
     recording_selected: Option<usize>,
-    last_frame_request: Instant,
+    window_topmost: bool,
+    is_admin: bool,
+    reboot_pending: bool,
+    next_reboot_check: Instant,
+    was_running: bool,
+    schedule_result: Option<Receiver<Result<String, String>>>,
+}
+
+fn compact_menu(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.interact_size.y = 24.0;
+    style.spacing.item_spacing.y = 2.0;
+    style.spacing.button_padding = egui::vec2(7.0, 2.0);
+    style.animation_time = 0.0;
 }
 
 pub fn run() -> eframe::Result<()> {
@@ -269,7 +285,7 @@ impl ToolkitApp {
             nav_search: String::new(),
             logger,
             log_receiver: receiver,
-            logs: Vec::new(),
+            logs: LogView::default(),
             running: Arc::new(AtomicBool::new(false)),
             task_statuses: Arc::new(Mutex::new([TaskStatus::Pending; 4])),
             auto_mode: std::env::args().any(|arg| arg == "--auto"),
@@ -319,6 +335,7 @@ impl ToolkitApp {
             winget_search: String::new(),
             winget_id: TOP_APPS[0].1.into(),
             script_manifest: manifest,
+            refresh_manifest: false,
             script_category,
             script_selected: None,
             script_preview: Arc::new(Mutex::new(String::new())),
@@ -334,11 +351,16 @@ impl ToolkitApp {
             update_checking: Arc::new(AtomicBool::new(false)),
             schedule_daily: true,
             recording_selected: None,
-            last_frame_request: Instant::now(),
+            window_topmost: false,
+            is_admin: admin::is_admin(),
+            reboot_pending: admin::reboot_pending(),
+            next_reboot_check: Instant::now() + Duration::from_secs(30),
+            was_running: false,
+            schedule_result: None,
         };
         app.apply_theme(&cc.egui_ctx);
         app.check_update(true, &cc.egui_ctx);
-        if !admin::is_admin() {
+        if !app.is_admin {
             app.logger.log(
                 "Zonder admin-rechten zullen veel taken mislukken.",
                 LogLevel::Warning,
@@ -455,7 +477,7 @@ impl ToolkitApp {
             style.spacing.button_padding = egui::vec2(13.0, 8.0);
             style.spacing.interact_size = egui::vec2(36.0, 36.0);
             style.spacing.window_margin = egui::Margin::same(18);
-            style.spacing.menu_margin = egui::Margin::same(8);
+            style.spacing.menu_margin = egui::Margin::same(4);
             style.spacing.text_edit_width = 280.0;
             style.text_styles.insert(
                 egui::TextStyle::Body,
@@ -569,10 +591,23 @@ impl ToolkitApp {
     }
 
     fn poll_state(&mut self, ctx: &egui::Context) {
-        while let Ok(event) = self.log_receiver.try_recv() {
+        // Bound each pass so a busy command cannot starve the menu.
+        for index in 0..128 {
+            let Ok(event) = self.log_receiver.try_recv() else {
+                break;
+            };
             self.logs.push(event);
-            if self.logs.len() > MAX_LOG_LINES {
-                self.logs.drain(..1000);
+            if index == 127 {
+                ctx.request_repaint();
+            }
+        }
+        if let Some(rx) = &self.schedule_result
+            && let Ok(result) = rx.try_recv()
+        {
+            self.schedule_result = None;
+            match result {
+                Ok(message) => self.dialogs.message = Some((APP_NAME.into(), message)),
+                Err(error) => self.show_error(error),
             }
         }
         if let Some(value) = self.update_result.lock().expect("update result").take() {
@@ -612,19 +647,32 @@ impl ToolkitApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.last_frame_request.elapsed() >= Duration::from_millis(66) {
-            self.last_frame_request = Instant::now();
-            if self.page == Page::Cameras && self.cameras.active() {
-                ctx.request_repaint();
-            }
+        let running = self.running();
+        if (self.was_running && !running) || Instant::now() >= self.next_reboot_check {
+            self.reboot_pending = admin::reboot_pending();
+            self.next_reboot_check = Instant::now() + Duration::from_secs(30);
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-            if self.topmost && self.page == Page::Cameras && self.cameras.active() {
+        self.was_running = running;
+        let video = self.page == Page::Cameras && self.cameras.active();
+        let topmost = self.topmost && video;
+        if topmost != self.window_topmost {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if topmost {
                 egui::WindowLevel::AlwaysOnTop
             } else {
                 egui::WindowLevel::Normal
-            },
-        ));
+            }));
+            self.window_topmost = topmost;
+        }
+        // Mouse and keyboard input trigger immediate frames. Timers only poll
+        // background work and live sources while the UI is idle.
+        let delay = if video {
+            66
+        } else if running || self.schedule_result.is_some() {
+            80
+        } else {
+            300
+        };
+        ctx.request_repaint_after(Duration::from_millis(delay));
         if let Ok(mut status) = self.script_preview.try_lock() {
             if self.script_preview_busy && !status.is_empty() && status.as_str() != "Laden…" {
                 self.script_preview_busy = false;
@@ -652,6 +700,7 @@ impl ToolkitApp {
     fn set_page(&mut self, page: Page) {
         self.page = page;
         if page == Page::Scripts {
+            self.refresh_manifest = true;
             self.load_script_preview();
         }
     }
@@ -739,8 +788,23 @@ impl ToolkitApp {
     }
 
     fn render_menu(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 26.0;
+        let config = egui::containers::menu::MenuConfig::default().style(compact_menu);
+        egui::MenuBar::new().config(config).ui(ui, |ui| {
             ui.menu_button("Bestand", |ui| {
+                if ui.button("Configuratiemap openen").clicked() {
+                    let logger = self.logger.clone();
+                    thread::spawn(move || {
+                        if let Err(error) = open::that(config::data_dir()) {
+                            logger.log(
+                                format!("Configuratiemap openen mislukt: {error}"),
+                                LogLevel::Error,
+                            );
+                        }
+                    });
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Afsluiten").clicked() {
                     if self.running() {
                         self.dialogs.message = Some((
@@ -833,6 +897,9 @@ impl ToolkitApp {
 
     fn render_navigation(&mut self, ui: &mut egui::Ui) {
         let palette = self.palette();
+        ui.spacing_mut().interact_size.y = 27.0;
+        ui.spacing_mut().button_padding.y = 4.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.style_mut().visuals.override_text_color = Some(palette.sidebar_text);
         ui.style_mut().visuals.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(
             palette.sidebar.r(),
@@ -898,13 +965,11 @@ impl ToolkitApp {
                 ],
             ),
         ];
+        let query = self.nav_search.trim().to_lowercase();
         for (section, pages) in sections {
-            let visible = pages.iter().any(|(_, label)| {
-                self.nav_search.is_empty()
-                    || label
-                        .to_lowercase()
-                        .contains(&self.nav_search.to_lowercase())
-            });
+            let visible = pages
+                .iter()
+                .any(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query));
             if !visible {
                 continue;
             }
@@ -914,11 +979,7 @@ impl ToolkitApp {
                     .color(Color32::from_rgb(126, 148, 174)),
             );
             for (page, label) in pages {
-                if !self.nav_search.is_empty()
-                    && !label
-                        .to_lowercase()
-                        .contains(&self.nav_search.to_lowercase())
-                {
+                if !query.is_empty() && !label.to_lowercase().contains(&query) {
                     continue;
                 }
                 let response = ui.selectable_label(self.page == *page, *label);
@@ -959,7 +1020,7 @@ impl ToolkitApp {
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if admin::is_admin() {
+                if self.is_admin {
                     ui.colored_label(Color32::from_rgb(22, 163, 74), "✔ Admin-rechten");
                 } else {
                     ui.colored_label(Color32::from_rgb(220, 38, 38), "✖ Geen admin-rechten");
@@ -973,7 +1034,7 @@ impl ToolkitApp {
                         }
                     }
                 }
-                if admin::reboot_pending() {
+                if self.reboot_pending {
                     ui.colored_label(Color32::from_rgb(180, 83, 9), "⚠ Herstart aanbevolen");
                 }
                 if let Some((version, _)) = &self.update_available {
@@ -1408,13 +1469,9 @@ impl ToolkitApp {
     }
 
     fn render_cameras(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let saved = camera::cameras();
-        let active_count = saved.iter().filter(|camera| camera.aan).count();
+        let (active_count, total) = camera::camera_counts();
         ui.label("Live beveiligingsdashboard voor RTSP, ONVIF en Google Nest. Dubbelklik op een beeld voor solo-weergave; de streams blijven automatisch herverbinden.");
-        ui.label(format!(
-            "{active_count} van {} camera('s) actief",
-            saved.len()
-        ));
+        ui.label(format!("{active_count} van {total} camera('s) actief"));
         ui.horizontal_wrapped(|ui| {
             if ui.button("Camera's beheren").clicked() {
                 self.dialogs.cameras = true;
@@ -1487,28 +1544,26 @@ impl ToolkitApp {
                 .show(ui, |ui| {
                     for (position, (index, stream)) in visible.iter().enumerate() {
                         ui.vertical(|ui| {
-                            let frame = stream.frame();
-                            if !frame.is_empty() {
-                                if let Ok(decoded) = image::load_from_memory(&frame) {
-                                    let image = decoded.to_rgba8();
+                            if let Some(image) = stream.take_preview() {
+                                if let Some(texture) = self.camera_textures.get_mut(index) {
+                                    texture.set(image, egui::TextureOptions::LINEAR);
+                                } else {
                                     let texture = ctx.load_texture(
                                         format!("camera-{index}"),
-                                        egui::ColorImage::from_rgba_unmultiplied(
-                                            [image.width() as usize, image.height() as usize],
-                                            image.as_raw(),
-                                        ),
+                                        image,
                                         egui::TextureOptions::LINEAR,
                                     );
-                                    let image_size = if self.camera_solo.is_some() {
-                                        egui::vec2(900.0, 506.0)
-                                    } else {
-                                        egui::vec2(320.0, 180.0)
-                                    };
-                                    let response = ui.image((texture.id(), image_size));
-                                    if response.double_clicked() {
-                                        self.camera_solo = Some(*index);
-                                    }
                                     self.camera_textures.insert(*index, texture);
+                                }
+                            }
+                            if let Some(texture) = self.camera_textures.get(index) {
+                                let image_size = if self.camera_solo.is_some() {
+                                    egui::vec2(900.0, 506.0)
+                                } else {
+                                    egui::vec2(320.0, 180.0)
+                                };
+                                if ui.image((texture.id(), image_size)).double_clicked() {
+                                    self.camera_solo = Some(*index);
                                 }
                             } else {
                                 ui.label("Verbinden…");
@@ -1558,6 +1613,7 @@ impl ToolkitApp {
                     &self.script_category
                 })
                 .show_ui(ui, |ui| {
+                    compact_menu(ui.style_mut());
                     let categories = self
                         .script_manifest
                         .categorieen
@@ -1586,6 +1642,7 @@ impl ToolkitApp {
                 .action_button(ui, "Vernieuwen van server", !self.running())
                 .clicked()
             {
+                self.refresh_manifest = true;
                 let logger = self.logger.clone();
                 let running = self.running.clone();
                 running.store(true, Ordering::Relaxed);
@@ -1598,7 +1655,8 @@ impl ToolkitApp {
                 open::that(scripts::directory()).ok();
             }
         });
-        if !self.running() {
+        if self.refresh_manifest && !self.running() {
+            self.refresh_manifest = false;
             self.script_manifest = scripts::load_cache();
             if self.script_category.is_empty() {
                 self.script_category = self
@@ -1667,6 +1725,7 @@ impl ToolkitApp {
                 .action_button(ui, "Synchroniseer alles", !self.running())
                 .clicked()
             {
+                self.refresh_manifest = true;
                 self.start_action(|logger| {
                     scripts::synchronize(logger);
                 });
@@ -1794,12 +1853,7 @@ impl ToolkitApp {
                     self.logs.clear();
                 }
                 if ui.small_button("Kopieer").clicked() {
-                    let text = self
-                        .logs
-                        .iter()
-                        .map(|event| format!("[{}] {}", event.timestamp, event.message))
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let text = self.logs.text();
                     self.copy(&text);
                 }
                 if ui.small_button("Exporteer").clicked() {
@@ -1818,27 +1872,7 @@ impl ToolkitApp {
                 }
             });
         });
-        egui::ScrollArea::vertical()
-            .id_salt("log-scroll")
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for event in &self.logs {
-                    let color = match event.level {
-                        LogLevel::Info => Color32::from_rgb(55, 65, 81),
-                        LogLevel::Step => Color32::from_rgb(37, 99, 235),
-                        LogLevel::Success => Color32::from_rgb(21, 128, 61),
-                        LogLevel::Warning => Color32::from_rgb(180, 83, 9),
-                        LogLevel::Error => Color32::from_rgb(220, 38, 38),
-                    };
-                    ui.horizontal(|ui| {
-                        ui.monospace(
-                            RichText::new(format!("[{}]", event.timestamp)).color(Color32::GRAY),
-                        );
-                        ui.label(RichText::new(&event.message).color(color));
-                    });
-                }
-            });
+        self.logs.show(ui);
     }
 
     fn schedule_task(&mut self) {
@@ -1864,38 +1898,37 @@ impl ToolkitApp {
             vec!["/SC", "WEEKLY", "/D", "MON"]
         };
         arguments.extend(schedule_args);
-        let mut output = Vec::new();
-        let code =
-            crate::process::run_stream("schtasks", &arguments, |line| output.push(line.to_owned()))
-                .unwrap_or(-1);
-        match code {
-            0 => {
-                self.dialogs.message = Some((
-                    APP_NAME.into(),
-                    "Geplande taak aangemaakt. Aanpassen kan via Taakbeheer.".into(),
-                ))
-            }
-            _ => self.show_error(format!(
-                "Plannen mislukt (code {code}): {}",
-                output.join("\n")
-            )),
-        }
+        self.start_schedule(arguments, true);
     }
 
     fn remove_schedule(&mut self) {
-        let mut output = Vec::new();
-        let code =
-            crate::process::run_stream("schtasks", &["/Delete", "/TN", APP_NAME, "/F"], |line| {
-                output.push(line.to_owned())
-            })
-            .unwrap_or(-1);
-        match code {
-            0 => self.dialogs.message = Some((APP_NAME.into(), "Geplande taak verwijderd.".into())),
-            _ => self.show_error(format!(
-                "Verwijderen mislukt (bestaat de taak wel?): {}",
-                output.join("\n")
-            )),
+        self.start_schedule(vec!["/Delete", "/TN", APP_NAME, "/F"], false);
+    }
+
+    fn start_schedule(&mut self, args: Vec<&str>, create: bool) {
+        if self.schedule_result.is_some() {
+            return;
         }
+        let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let (tx, rx) = mpsc::channel();
+        self.schedule_result = Some(rx);
+        thread::spawn(move || {
+            let mut output = Vec::new();
+            let result =
+                crate::process::run_stream("schtasks", &args, |line| output.push(line.to_owned()));
+            let message = match result {
+                Ok(0) if create => {
+                    Ok("Geplande taak aangemaakt. Aanpassen kan via Taakplanner.".into())
+                }
+                Ok(0) => Ok("Geplande taak verwijderd.".into()),
+                Ok(code) => Err(format!(
+                    "Planning wijzigen mislukt (code {code}): {}",
+                    output.join("\n")
+                )),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(message);
+        });
     }
 
     fn manual_download(&mut self) {
@@ -1984,9 +2017,9 @@ impl ToolkitApp {
             .open(&mut self.dialogs.whats_new)
             .show(ctx, |ui| {
                 ui.label(format!("Nieuw in v{VERSION}"));
-                ui.label("• Volledige native Rust-implementatie.");
-                ui.label("• Zelfde configuratiebestanden en datamap als de Python-versie.");
-                ui.label("• Thema's, menu's, onderhoud, netwerk, remote, cameras, scripts en agenda blijven beschikbaar.");
+                ui.label("Compacter logboek en kortere uitklapmenu's.");
+                ui.label("Snellere navigatie, ook bij duizenden logregels.");
+                ui.label("Open de configuratiemap via Bestand.");
             });
         egui::Window::new("Google Nest — instructies")
             .open(&mut self.dialogs.nest_instructions)
@@ -2398,6 +2431,7 @@ impl ToolkitApp {
         egui::ComboBox::from_id_salt("camera-type")
             .selected_text(&self.camera_type)
             .show_ui(ui, |ui| {
+                compact_menu(ui.style_mut());
                 ui.selectable_value(&mut self.camera_type, "rtsp".into(), "RTSP");
                 ui.selectable_value(&mut self.camera_type, "onvif".into(), "ONVIF");
             });
@@ -2509,6 +2543,7 @@ impl ToolkitApp {
         egui::ComboBox::from_id_salt("raster")
             .selected_text(&self.cam_raster)
             .show_ui(ui, |ui| {
+                compact_menu(ui.style_mut());
                 for (key, label) in camera::RASTER_TEMPLATES {
                     ui.selectable_value(&mut self.cam_raster, key.into(), label);
                 }

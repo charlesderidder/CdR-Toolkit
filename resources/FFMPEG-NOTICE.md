@@ -1,6 +1,6 @@
 # Ingebouwde FFmpeg
 
-CdR Toolkit 2.5.2 bevat een ongemodificeerde Windows 64-bit `ffmpeg.exe`
+CdR Toolkit bevat een ongemodificeerde Windows 64-bit `ffmpeg.exe`
 uit de officiële FFmpeg 9.1 "release essentials" distributie van Gyan.
 
 - Downloadbron: https://www.gyan.dev/ffmpeg/builds/

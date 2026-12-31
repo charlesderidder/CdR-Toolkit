@@ -74,6 +74,20 @@ impl Camera {
     }
 }
 
+/// Dashboard counters do not need decrypted camera credentials.
+pub fn camera_counts() -> (usize, usize) {
+    let Some(serde_json::Value::Array(items)) = config::get("eufy_cams") else {
+        return (0, 0);
+    };
+    (
+        items
+            .iter()
+            .filter(|item| item["aan"].as_bool().unwrap_or(true))
+            .count(),
+        items.len(),
+    )
+}
+
 pub fn cameras() -> Vec<Camera> {
     config::get("eufy_cams")
         .and_then(|value| serde_json::from_value::<Vec<Camera>>(value).ok())
@@ -138,12 +152,34 @@ pub const RASTER_TEMPLATES: [(&str, &str); 11] = [
 pub struct Stream {
     pub camera: Camera,
     pub frame: Arc<Mutex<Vec<u8>>>,
+    preview_requested: AtomicBool,
+    preview: Mutex<Option<eframe::egui::ColorImage>>,
     pub alive: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     pub recording: Arc<Mutex<Option<Child>>>,
 }
 
 impl Stream {
+    pub fn take_preview(&self) -> Option<eframe::egui::ColorImage> {
+        self.preview_requested.store(true, Ordering::Relaxed);
+        self.preview.lock().expect("camera preview").take()
+    }
+
+    fn publish_frame(&self, jpeg: Vec<u8>) {
+        // Decode only on the camera worker, at most once per incoming image.
+        if self.preview_requested.swap(false, Ordering::Relaxed)
+            && let Ok(decoded) = image::load_from_memory(&jpeg)
+        {
+            let rgba = decoded.into_rgba8();
+            let preview = eframe::egui::ColorImage::from_rgba_unmultiplied(
+                [rgba.width() as usize, rgba.height() as usize],
+                rgba.as_raw(),
+            );
+            *self.preview.lock().expect("camera preview") = Some(preview);
+        }
+        *self.frame.lock().expect("camera frame") = jpeg;
+    }
+
     pub fn frame(&self) -> Vec<u8> {
         self.frame.lock().expect("camera frame").clone()
     }
@@ -411,6 +447,8 @@ fn spawn_stream(
     let stream = Arc::new(Stream {
         camera,
         frame: Arc::new(Mutex::new(Vec::new())),
+        preview_requested: AtomicBool::new(false),
+        preview: Mutex::new(None),
         alive: Arc::new(AtomicBool::new(false)),
         stop: global_stop,
         recording: Arc::new(Mutex::new(None)),
@@ -467,7 +505,7 @@ fn spawn_stream(
                 }
                 buffer.extend_from_slice(&block[..count]);
                 while let Some(jpeg) = extract_jpeg(&mut buffer) {
-                    *worker.frame.lock().expect("camera frame") = jpeg;
+                    worker.publish_frame(jpeg);
                 }
             }
             worker.alive.store(false, Ordering::Relaxed);
@@ -476,6 +514,30 @@ fn spawn_stream(
         }
     });
     stream
+}
+
+#[cfg(test)]
+#[test]
+fn dashboard_consumes_each_requested_preview_once() {
+    let stream = Stream {
+        camera: serde_json::from_str("{}").unwrap(),
+        frame: Default::default(),
+        preview_requested: AtomicBool::new(false),
+        preview: Mutex::new(None),
+        alive: Default::default(),
+        stop: Default::default(),
+        recording: Default::default(),
+    };
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode(&[10, 20, 30], 1, 1, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    stream.publish_frame(jpeg.clone());
+    assert!(stream.take_preview().is_none());
+    stream.publish_frame(jpeg.clone());
+    assert_eq!(stream.take_preview().unwrap().size, [1, 1]);
+    assert!(stream.take_preview().is_none());
+    assert_eq!(stream.frame(), jpeg);
 }
 
 fn extract_jpeg(buffer: &mut Vec<u8>) -> Option<Vec<u8>> {
