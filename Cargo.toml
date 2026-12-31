@@ -1,0 +1,53 @@
+[package]
+name = "cdr-toolkit"
+version = "2.5.2"
+edition = "2024"
+build = "build.rs"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+arboard = "3"
+base64 = "0.22"
+chrono = "0.4"
+data-encoding = "2"
+directories = "6"
+eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"] }
+hex = "0.4"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+open = "5"
+qrcode = { version = "0.14", default-features = false }
+rand = "0.9"
+rand_core = { version = "0.6", features = ["getrandom"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rfd = "0.16"
+roxmltree = "0.20"
+screenshots = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sha1 = "0.10"
+subtle = "2"
+tao = "0.34"
+tiny_http = "0.12"
+url = "2"
+urlencoding = "2"
+wry = "0.53"
+winreg = "0.55"
+wasapi = "0.29"
+flate2 = "1"
+crc32fast = "1"
+tempfile = "3"
+webrtc = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+windows-core = "0.101"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+winres = "0.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

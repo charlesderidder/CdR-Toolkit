@@ -1,0 +1,37 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>CdR Toolkit - Remote</title>
+
+
+<link rel=manifest href="/manifest.webmanifest"><link rel=apple-touch-icon href="/icon.png">
+<meta name=theme-color content="#122541"><style>/*STYLE*/</style>
+<button id=reveal aria-label="Menu tonen">Menu</button>
+<nav class=bar><strong id=grip>CdR</strong><div id=commands><button id=view>Beeld</button><button id=filesTab>Bestanden</button><button id=touchMenu hidden>Invoer</button><button id=manage>Beheer</button><button id=full>Volledig scherm</button></div><span id=streamStatus>Verbinden...</span><button id=settings>Instellingen</button><button id=hide aria-label="Menu verbergen">&#8963;</button></nav>
+<aside id=drawer hidden>
+<header>Instellingen <button id=closeDrawer>Sluiten</button></header>
+<p id=identity></p><div id=details></div><h3>Scherm</h3><div id=screenSettings><div id=monitors></div><label for=resolution>Resolutie</label><select id=resolution></select>
+</div><label for=transport>Streaming</label><select id=transport><option value=auto>WebRTC &middot; automatisch</option><option value=jpeg>JPEG &middot; compatibel</option></select>
+<div id=qualitySettings><label for=quality>Beeldkwaliteit</label><select id=quality><option value=35>Zuinig</option><option value=55 selected>Normaal</option><option value=75>Scherp</option></select>
+</div><button id=refresh>Opnieuw verbinden</button><button id=fit>Zoom herstellen</button>
+<div id=inputs><h3>Bediening</h3><button id=audioToggle>Pc-audio uit</button><button id=keyboard>Toetsenbord</button><select id=shortcut aria-label="Toetscombinatie sturen"></select>
+<button id=clipGet>Pc &rarr; klembord</button><button id=clipSet>Klembord &rarr; pc</button>
+</div><h3>Weergave</h3><label><input id=light type=checkbox>Licht thema</label>
+<label><input id=autoHide type=checkbox>Menu automatisch verbergen</label>
+<label><input id=showStats type=checkbox checked>Verbindingsstatistieken</label>
+<button onclick="location='/logout'">Uitloggen</button></aside>
+<aside id=touchPanel hidden></aside>
+<dialog id=management>
+<header>Beheer <button id=done>Sluiten</button></header>
+<h3>Actieve sessies</h3><div id=sessionList></div>
+<h3>Computeradresboek</h3><div id=pcList></div>
+<form id=pcForm>
+<label>Naam<input id=pcName required maxlength=64 placeholder="Kantoor"></label>
+<label>Hostnaam of IPv4<input id=pcHost required maxlength=253 placeholder="192.168.1.20"></label>
+<label>MAC voor Wake-on-LAN<input id=pcMac maxlength=17 placeholder="02:11:22:33:44:55"></label>
+<button>Opslaan</button><button type=reset>Wissen</button>
+</form>
+<p id=feedback role=status></p>
+</dialog>
+<div id=stage><video id=live muted autoplay playsinline></video><img id=screen draggable=false alt=""><span class=touch-pointer hidden>&#10148;</span></div>
+<div id=files><div class=panel><div class=head>Extern (deze pc)</div><div class=crumb id=crumb></div><div class=list id=remoteList></div><div class=actions><button id=download>Download</button><button id=mkdir>Nieuwe map</button><button id=rename>Naam wijzigen</button><button id=remove>Verwijderen</button></div></div><div class=panel><div class=head>Lokaal (jouw apparaat)</div><div class=actions><input id=picker type=file multiple></div><div class=list id=localList></div><div class=actions><button id=upload>Upload naar extern</button></div></div></div><input id=keyInput style="display:none">
+<div id=jobs hidden></div><div id=toast hidden></div>
+<dialog id=preview><button onclick="this.parentNode.close()">Sluiten</button><div id=content></div></dialog>
+<script>/*CODE*/</script>

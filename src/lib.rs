@@ -1,0 +1,22 @@
+pub mod admin;
+pub mod agenda;
+pub mod app;
+pub mod camera;
+pub mod config;
+pub mod crypto;
+pub mod ffmpeg;
+pub mod logger;
+pub mod maintenance;
+pub mod nest;
+pub mod network;
+pub mod onvif;
+pub mod process;
+pub mod remote;
+pub mod remote_auth;
+pub mod scripts;
+pub mod updater;
+pub mod upnp;
+pub mod ziggo;
+
+pub const APP_NAME: &str = "CdR Toolkit";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
